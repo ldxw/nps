@@ -1,0 +1,322 @@
+name: NPS Release Assets
+
+# 完整打包：命令行 tar.gz + npc-gui（windows/macos/linux）+ Android APK + npc_sdk。
+# 官方 release.yml 原样保留不动（留作参考）；本 workflow 承担实际打包，产物传 GitHub Release。
+# 镜像由 docker.yml 负责，本文件不构建镜像。
+
+on:
+  # 全手动触发：不绑定 tag push，由维护者在 GitHub 网页点 Run workflow 打包。
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '打包版本号（留空则读取 lib/version/version.go；无需带 v 前缀）'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  GUI_DIR: cmd/npc/npc-gui
+  APP_NAME: npc-gui
+
+concurrency:
+  group: release-assets-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+
+  # ==================== 跨平台服务端/客户端打包 ====================
+  build_assets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: 解析版本 tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          INPUT="${{ inputs.version }}"
+          if [[ -n "$INPUT" ]]; then
+            V="$INPUT"
+          else
+            V="$(grep -oE 'VERSION[[:space:]]*=[[:space:]]*"[^"]+"' lib/version/version.go | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          V="${V#v}"
+          echo "tag=v${V}" >> "$GITHUB_OUTPUT"
+          echo "打包版本 tag: v${V}"
+      - name: Build
+        run: |
+          chmod +x build.assets.sh
+          ./build.assets.sh
+      - name: Upload
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            freebsd_386_client.tar.gz
+            freebsd_386_server.tar.gz
+            freebsd_amd64_client.tar.gz
+            freebsd_amd64_server.tar.gz
+            freebsd_arm_client.tar.gz
+            freebsd_arm_server.tar.gz
+            linux_386_client.tar.gz
+            linux_386_server.tar.gz
+            linux_amd64_client.tar.gz
+            linux_amd64_server.tar.gz
+            linux_arm64_client.tar.gz
+            linux_arm64_server.tar.gz
+            linux_arm_v5_client.tar.gz
+            linux_arm_v6_client.tar.gz
+            linux_arm_v7_client.tar.gz
+            linux_arm_v5_server.tar.gz
+            linux_arm_v6_server.tar.gz
+            linux_arm_v7_server.tar.gz
+            linux_mips64le_client.tar.gz
+            linux_mips64le_server.tar.gz
+            linux_mips64_client.tar.gz
+            linux_mips64_server.tar.gz
+            linux_mipsle_client.tar.gz
+            linux_mipsle_server.tar.gz
+            linux_mips_client.tar.gz
+            linux_mips_server.tar.gz
+            darwin_amd64_client.tar.gz
+            darwin_amd64_server.tar.gz
+            darwin_arm64_client.tar.gz
+            darwin_arm64_server.tar.gz
+            windows_386_client.tar.gz
+            windows_386_server.tar.gz
+            windows_amd64_client.tar.gz
+            windows_amd64_server.tar.gz
+            npc_sdk.tar.gz
+          tag_name: ${{ steps.version.outputs.tag }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ==================== Android APK ====================
+  build_android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: 解析版本 tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          INPUT="${{ inputs.version }}"
+          if [[ -n "$INPUT" ]]; then V="$INPUT"; else
+            V="$(grep -oE 'VERSION[[:space:]]*=[[:space:]]*"[^"]+"' lib/version/version.go | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          echo "tag=v${V#v}" >> "$GITHUB_OUTPUT"
+      - name: Build
+        run: |
+          chmod +x build.android.sh
+          docker run --rm -i -w /app -v $(pwd):/app -e ANDROID_HOME=/usr/local/android_sdk -e GOPROXY=direct fyneio/fyne-cross:android-latest /app/build.android.sh
+          ls -la android_client.apk
+      - name: Upload
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            android_client.apk
+          tag_name: ${{ steps.version.outputs.tag }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ==================== Windows GUI ====================
+  build_windows_gui:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - platform: windows/386
+            os_name: windows
+            arch: 386
+          - platform: windows/amd64
+            os_name: windows
+            arch: amd64
+          - platform: windows/arm64
+            os_name: windows
+            arch: arm64
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ env.GUI_DIR }}/go.mod
+          check-latest: true
+      - name: 解析版本 tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          INPUT="${{ inputs.version }}"
+          if [[ -n "$INPUT" ]]; then V="$INPUT"; else
+            V="$(grep -oE 'VERSION[[:space:]]*=[[:space:]]*"[^"]+"' lib/version/version.go | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          echo "tag=v${V#v}" >> "$GITHUB_OUTPUT"
+      - name: Build and package (Windows)
+        shell: pwsh
+        working-directory: ${{ env.GUI_DIR }}
+        run: |
+          $env:GOFLAGS = "-tags=npcgui"
+          go tool mygo build -skip-installer -platform windows/${{ matrix.arch }}
+          $out = Join-Path "bin" "windows-${{ matrix.arch }}"
+          $exe = Get-ChildItem -Path $out -Filter *.exe | Where-Object { $_.Name -notmatch 'setup' } | Select-Object -First 1
+          if (-not $exe) {
+            Write-Host "No build output found in $out"
+            Get-ChildItem -Path $out | Format-Table
+            exit 1
+          }
+
+          # UPX 压缩可执行文件（约 22 MB -> 7 MB）。
+          $upxDir = Join-Path $env:RUNNER_TEMP "upx"
+          New-Item -ItemType Directory -Force $upxDir | Out-Null
+          $upxZip = Join-Path $upxDir "upx.zip"
+          Invoke-WebRequest -Uri "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-win64.zip" -OutFile $upxZip
+          Expand-Archive -Path $upxZip -DestinationPath $upxDir -Force
+          $upx = Get-ChildItem -Path $upxDir -Recurse -Filter upx.exe | Select-Object -First 1
+          if (-not $upx) {
+            Write-Host "UPX not found"
+            exit 1
+          }
+          & $upx.FullName --best --lzma $exe.FullName
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "UPX failed with exit code $LASTEXITCODE"
+            exit 1
+          }
+          Write-Host "Packed size: $([math]::Round((Get-Item $exe.FullName).Length / 1MB, 2)) MB"
+
+          Compress-Archive -Path $exe.FullName -DestinationPath (Join-Path $out "$env:APP_NAME-windows-${{ matrix.arch }}.zip") -Force
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-builds-${{ matrix.arch }}
+          path: ${{ env.GUI_DIR }}/bin/windows-${{ matrix.arch }}/${{ env.APP_NAME }}-windows-${{ matrix.arch }}.zip
+      - name: Upload Windows release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.GUI_DIR }}/bin/windows-${{ matrix.arch }}/${{ env.APP_NAME }}-windows-${{ matrix.arch }}.zip
+          tag_name: ${{ steps.version.outputs.tag }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ==================== macOS GUI ====================
+  # 官方 release.yml 的 darwin/amd64 用 macos-14，该标签已退役（2026-11-02），
+  # 这里改 macos-15-intel；arm64 仍用 macos-latest。
+  build_macos_gui:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - platform: darwin/amd64
+            os_name: darwin
+            arch: amd64
+            os: macos-15-intel
+          - platform: darwin/arm64
+            os_name: darwin
+            arch: arm64
+            os: macos-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ env.GUI_DIR }}/go.mod
+          check-latest: true
+      - name: 解析版本 tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          INPUT="${{ inputs.version }}"
+          if [[ -n "$INPUT" ]]; then V="$INPUT"; else
+            V="$(grep -oE 'VERSION[[:space:]]*=[[:space:]]*"[^"]+"' lib/version/version.go | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          echo "tag=v${V#v}" >> "$GITHUB_OUTPUT"
+      - name: Build and package (macOS)
+        shell: bash
+        working-directory: ${{ env.GUI_DIR }}
+        run: |
+          export GOFLAGS="-tags=npcgui"
+          go tool mygo build -skip-dmg -platform darwin/${{ matrix.arch }}
+          cd "bin/darwin-${{ matrix.arch }}"
+          app="$(ls -1d *.app 2>/dev/null | head -n 1 || true)"
+          if [ -z "$app" ]; then
+            echo "No build output found in bin/darwin-${{ matrix.arch }}"
+            ls -la
+            exit 1
+          fi
+          zip -q -r "$APP_NAME-darwin-${{ matrix.arch }}.zip" "$app"
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-builds-${{ matrix.arch }}
+          path: ${{ env.GUI_DIR }}/bin/darwin-${{ matrix.arch }}/${{ env.APP_NAME }}-darwin-${{ matrix.arch }}.zip
+      - name: Upload macOS release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.GUI_DIR }}/bin/darwin-${{ matrix.arch }}/${{ env.APP_NAME }}-darwin-${{ matrix.arch }}.zip
+          tag_name: ${{ steps.version.outputs.tag }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ==================== Linux GUI ====================
+  build_linux_gui:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            os_name: linux
+            arch: amd64
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ env.GUI_DIR }}/go.mod
+          check-latest: true
+      - name: 解析版本 tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          INPUT="${{ inputs.version }}"
+          if [[ -n "$INPUT" ]]; then V="$INPUT"; else
+            V="$(grep -oE 'VERSION[[:space:]]*=[[:space:]]*"[^"]+"' lib/version/version.go | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          echo "tag=v${V#v}" >> "$GITHUB_OUTPUT"
+      - name: Build and package (Linux)
+        shell: bash
+        working-directory: ${{ env.GUI_DIR }}
+        run: |
+          export GOFLAGS="-tags=npcgui"
+          go tool mygo build -platform linux/${{ matrix.arch }}
+          cd "bin/linux-${{ matrix.arch }}"
+          bin="$(find . -maxdepth 1 -type f -perm -111 ! -name '*.sh' -printf '%f\n' | head -n 1)"
+          if [ -z "$bin" ]; then
+            echo "No executable file found in bin/linux-${{ matrix.arch }}"
+            ls -la
+            exit 1
+          fi
+          zip -q "$APP_NAME-linux-${{ matrix.arch }}.zip" "$bin"
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-builds-${{ matrix.arch }}
+          path: ${{ env.GUI_DIR }}/bin/linux-${{ matrix.arch }}/${{ env.APP_NAME }}-linux-${{ matrix.arch }}.zip
+      - name: Upload Linux release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.GUI_DIR }}/bin/linux-${{ matrix.arch }}/${{ env.APP_NAME }}-linux-${{ matrix.arch }}.zip
+          tag_name: ${{ steps.version.outputs.tag }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

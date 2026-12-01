@@ -1,0 +1,123 @@
+name: NPS Docker Images
+
+on:
+  # 全手动触发：不绑定 tag push，由维护者在 GitHub 网页点 Run workflow 构建推送。
+  workflow_dispatch:
+    inputs:
+      push_aliyun:
+        description: '同时推送到阿里云容器镜像服务（需先配置 ALIYUN_* Secrets）'
+        type: boolean
+        default: false
+      version:
+        description: '构建版本号（留空则读取 lib/version/version.go；无需带 v 前缀）'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 解析版本标签
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          REF="${GITHUB_REF}"
+          INPUT="${{ inputs.version }}"
+          if [[ "$REF" == refs/tags/* ]]; then
+            V="${REF#refs/tags/}"
+          elif [[ -n "$INPUT" ]]; then
+            V="$INPUT"
+          else
+            V="$(grep -oE 'VERSION[[:space:]]*=[[:space:]]*"[^"]+"' lib/version/version.go | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          V="${V#v}"
+          TAG="v${V}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "构建版本标签: ${TAG}"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录 ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 阿里云默认关闭：只有手动勾选 push_aliyun 时才登录并推送，
+      # 避免未配置 ALIYUN_* Secrets 时 tag push 构建失败。
+      - name: 登录阿里云 ACR（可选）
+        if: ${{ inputs.push_aliyun }}
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ALIYUN_REGISTRY }}
+          username: ${{ secrets.ALIYUN_USERNAME }}
+          password: ${{ secrets.ALIYUN_PASSWORD }}
+
+      - name: 计算镜像标签
+        id: tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          V="${{ steps.version.outputs.tag }}"
+          OWNER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          NPS="ghcr.io/${OWNER}/nps:latest
+          ghcr.io/${OWNER}/nps:${V}"
+          NPC="ghcr.io/${OWNER}/npc:latest
+          ghcr.io/${OWNER}/npc:${V}"
+          if [[ "${{ inputs.push_aliyun }}" == "true" ]]; then
+            REG="${{ secrets.ALIYUN_REGISTRY }}"
+            NS="${{ secrets.ALIYUN_NAMESPACE }}"
+            NPS="${NPS}
+          ${REG}/${NS}/nps:latest
+          ${REG}/${NS}/nps:${V}"
+            NPC="${NPC}
+          ${REG}/${NS}/npc:latest
+          ${REG}/${NS}/npc:${V}"
+          fi
+          {
+            echo 'nps<<TAG_EOF'
+            echo "${NPS}"
+            echo 'TAG_EOF'
+            echo 'npc<<TAG_EOF'
+            echo "${NPC}"
+            echo 'TAG_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push nps
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.nps
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          tags: ${{ steps.tags.outputs.nps }}
+          cache-from: type=gha,scope=nps-docker
+          cache-to: type=gha,mode=max,scope=nps-docker
+
+      - name: Build and push npc
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.npc
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          tags: ${{ steps.tags.outputs.npc }}
+          cache-from: type=gha,scope=npc-docker
+          cache-to: type=gha,mode=max,scope=npc-docker
