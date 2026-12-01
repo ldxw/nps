@@ -105,6 +105,7 @@ jobs:
           platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: true
           tags: ${{ steps.tags.outputs.nps }}
+          build-args: GOPROXY=https://proxy.golang.org,direct
           cache-from: type=gha,scope=nps-docker
           cache-to: type=gha,mode=max,scope=nps-docker
 
@@ -116,5 +117,6 @@ jobs:
           platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: true
           tags: ${{ steps.tags.outputs.npc }}
+          build-args: GOPROXY=https://proxy.golang.org,direct
           cache-from: type=gha,scope=npc-docker
           cache-to: type=gha,mode=max,scope=npc-docker
