@@ -9,7 +9,7 @@ on:
         type: boolean
         default: false
       version:
-        description: '构建版本号（留空则读取 lib/version/version.go；无需带 v 前缀）'
+        description: '手动填写版本号（如 0.26.42）；留空则自动使用源码最新版本（version.go）'
         type: string
         default: ''
 
@@ -33,11 +33,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          REF="${GITHUB_REF}"
           INPUT="${{ inputs.version }}"
-          if [[ "$REF" == refs/tags/* ]]; then
-            V="${REF#refs/tags/}"
-          elif [[ -n "$INPUT" ]]; then
+          if [[ -n "$INPUT" ]]; then
             V="$INPUT"
           else
             V="$(grep -oE 'VERSION[[:space:]]*=[[:space:]]*"[^"]+"' lib/version/version.go | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '打包版本号（留空则读取 lib/version/version.go；无需带 v 前缀）'
+        description: '手动填写版本号（如 0.26.42）；留空则自动使用源码最新版本（version.go）'
         type: string
         default: ''
 
