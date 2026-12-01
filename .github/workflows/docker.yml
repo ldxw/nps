@@ -74,53 +74,88 @@ jobs:
           set -euo pipefail
           V="${{ steps.version.outputs.tag }}"
           OWNER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
-          NPS="ghcr.io/${OWNER}/nps:latest
+          NPS_GHCR="ghcr.io/${OWNER}/nps:latest
           ghcr.io/${OWNER}/nps:${V}"
-          NPC="ghcr.io/${OWNER}/npc:latest
+          NPC_GHCR="ghcr.io/${OWNER}/npc:latest
           ghcr.io/${OWNER}/npc:${V}"
+          # ghcr 支持 attestation，保留默认 provenance/sbom。
+          # 阿里云 ACR 不认 oci.empty manifest，单独一组标签、单独构建时关闭 attestation。
+          NPS_ALIYUN=""
+          NPC_ALIYUN=""
           if [[ "${{ inputs.push_aliyun }}" == "true" ]]; then
             REG="${{ secrets.ALIYUN_REGISTRY }}"
             NS="${{ secrets.ALIYUN_NAMESPACE }}"
-            NPS="${NPS}
-          ${REG}/${NS}/nps:latest
+            NPS_ALIYUN="${REG}/${NS}/nps:latest
           ${REG}/${NS}/nps:${V}"
-            NPC="${NPC}
-          ${REG}/${NS}/npc:latest
+            NPC_ALIYUN="${REG}/${NS}/npc:latest
           ${REG}/${NS}/npc:${V}"
           fi
           {
-            echo 'nps<<TAG_EOF'
-            echo "${NPS}"
+            echo 'nps_ghcr<<TAG_EOF'
+            echo "${NPS_GHCR}"
             echo 'TAG_EOF'
-            echo 'npc<<TAG_EOF'
-            echo "${NPC}"
+            echo 'npc_ghcr<<TAG_EOF'
+            echo "${NPC_GHCR}"
+            echo 'TAG_EOF'
+            echo 'nps_aliyun<<TAG_EOF'
+            echo "${NPS_ALIYUN}"
+            echo 'TAG_EOF'
+            echo 'npc_aliyun<<TAG_EOF'
+            echo "${NPC_ALIYUN}"
             echo 'TAG_EOF'
           } >> "$GITHUB_OUTPUT"
 
-      - name: Build and push nps
+      # ghcr 支持 OCI attestation，保留默认 provenance/sbom。
+      - name: Build and push nps to ghcr
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile.nps
           platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: true
-          tags: ${{ steps.tags.outputs.nps }}
+          tags: ${{ steps.tags.outputs.nps_ghcr }}
           build-args: GOPROXY=https://proxy.golang.org,direct
-          provenance: false
-          sbom: false
           cache-from: type=gha,scope=nps-docker
           cache-to: type=gha,mode=max,scope=nps-docker
 
-      - name: Build and push npc
+      - name: Build and push npc to ghcr
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile.npc
           platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: true
-          tags: ${{ steps.tags.outputs.npc }}
+          tags: ${{ steps.tags.outputs.npc_ghcr }}
+          build-args: GOPROXY=https://proxy.golang.org,direct
+          cache-from: type=gha,scope=npc-docker
+          cache-to: type=gha,mode=max,scope=npc-docker
+
+      # 阿里云 ACR 不认 oci.empty manifest：单独构建、关闭 attestation。
+      # 命中上面 gha cache，只多一次 export/push，不会重新编译。
+      - name: Build and push nps to 阿里云 ACR
+        if: ${{ inputs.push_aliyun }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.nps
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          tags: ${{ steps.tags.outputs.nps_aliyun }}
+          build-args: GOPROXY=https://proxy.golang.org,direct
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=nps-docker
+
+      - name: Build and push npc to 阿里云 ACR
+        if: ${{ inputs.push_aliyun }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.npc
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          tags: ${{ steps.tags.outputs.npc_aliyun }}
           build-args: GOPROXY=https://proxy.golang.org,direct
           provenance: false
           sbom: false
           cache-from: type=gha,scope=npc-docker
-          cache-to: type=gha,mode=max,scope=npc-docker
